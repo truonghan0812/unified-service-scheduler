@@ -1,0 +1,551 @@
+openapi: 3.0.3
+info:
+  title: Unified Service Scheduler API
+  version: 1.0.0
+  description: |
+    Books, reads, and cancels vehicle service appointments.
+
+    Every error has the same body: `{ "error": { "code": "...", "message": "..." } }`.
+    The `code` is stable so a client can decide whether to retry.
+
+    Every response carries an `X-Request-Id` header. A client may send its own
+    `X-Request-Id` (1 to 200 characters); otherwise the server generates a UUID.
+
+    `X-Customer-Id` is not authentication. Real authentication is not built.
+
+    This file is the hand-written contract. The server does not serve or generate it.
+servers:
+  - url: http://localhost:3000
+tags:
+  - name: Health
+  - name: Appointments
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Liveness. Reports the process is up.
+      operationId: getHealth
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          $ref: '#/components/responses/StatusOk'
+  /ready:
+    get:
+      tags: [Health]
+      summary: Readiness. Reports whether the database is reachable.
+      operationId: getReady
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          $ref: '#/components/responses/StatusOk'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /appointments:
+    post:
+      tags: [Appointments]
+      summary: Book an appointment.
+      description: |
+        Picks a free bay and a free qualified technician at the dealership for the
+        whole service (`endAt = startAt + service duration`). Opening hours are
+        08:00-17:00 UTC every day.
+
+        A repeat with the same `Idempotency-Key` and the same body returns the
+        original `201` and body exactly as first sent, even if the appointment was
+        cancelled since. The same key with a different body is `422`. A `400`,
+        `404`, `409`, `500`, or `503` saves no key, so the same key can be retried.
+      operationId: bookAppointment
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookingRequest'
+            example:
+              customerId: 60000000-0000-4000-8000-000000000001
+              vehicleId: 70000000-0000-4000-8000-000000000001
+              dealershipId: 10000000-0000-4000-8000-000000000001
+              serviceTypeId: 50000000-0000-4000-8000-000000000001
+              startAt: '2026-11-28T09:00:00.000Z'
+      responses:
+        '201':
+          description: Booked, or a replay of the original booking for this key.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Appointment'
+              examples:
+                Confirmed:
+                  $ref: '#/components/examples/ConfirmedAppointment'
+        '400':
+          description: Bad request. Do not retry unchanged.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                MISSING_IDEMPOTENCY_KEY:
+                  summary: The Idempotency-Key header is absent or blank
+                  value:
+                    error:
+                      code: MISSING_IDEMPOTENCY_KEY
+                      message: The Idempotency-Key header is required
+                INVALID_INPUT:
+                  summary: A field is missing, malformed, or unexpected
+                  value:
+                    error:
+                      code: INVALID_INPUT
+                      message: 'Invalid or unexpected fields: startAt'
+                INVALID_JSON:
+                  summary: The body is not valid JSON
+                  value:
+                    error:
+                      code: INVALID_INPUT
+                      message: Request body is not valid JSON
+                OUTSIDE_HOURS:
+                  summary: The whole service does not fit inside opening hours
+                  value:
+                    error:
+                      code: OUTSIDE_HOURS
+                      message: The whole service does not fit inside opening hours
+                VEHICLE_NOT_OWNED:
+                  summary: The vehicle does not belong to the customer
+                  value:
+                    error:
+                      code: VEHICLE_NOT_OWNED
+                      message: The vehicle does not belong to the customer
+        '404':
+          description: Unknown customer, vehicle, dealership, or service type.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                UnknownCustomer:
+                  value:
+                    error:
+                      code: NOT_FOUND
+                      message: Unknown customer
+                UnknownVehicle:
+                  value:
+                    error:
+                      code: NOT_FOUND
+                      message: Unknown vehicle
+                UnknownDealership:
+                  value:
+                    error:
+                      code: NOT_FOUND
+                      message: Unknown dealership
+                UnknownServiceType:
+                  value:
+                    error:
+                      code: NOT_FOUND
+                      message: Unknown service type
+        '409':
+          description: Valid, but cannot be satisfied right now. A different time may work.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NO_CAPACITY:
+                  summary: No free bay and qualified technician for the whole service
+                  value:
+                    error:
+                      code: NO_CAPACITY
+                      message: No free bay and qualified technician for the whole service
+                VEHICLE_OVERLAP:
+                  summary: The vehicle already has an overlapping confirmed appointment
+                  value:
+                    error:
+                      code: VEHICLE_OVERLAP
+                      message: The vehicle already has an overlapping appointment
+        '422':
+          description: The same Idempotency-Key was sent with a different body.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: IDEMPOTENCY_KEY_REUSED
+                  message: The idempotency key was used with a different request
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /appointments/{id}:
+    get:
+      tags: [Appointments]
+      summary: Get an appointment owned by the customer.
+      description: |
+        Returns the appointment with its current status. An appointment that does
+        not exist and one that belongs to another customer both return `404`.
+      operationId: getAppointment
+      parameters:
+        - $ref: '#/components/parameters/AppointmentId'
+        - $ref: '#/components/parameters/CustomerId'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: The appointment.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Appointment'
+              examples:
+                Confirmed:
+                  $ref: '#/components/examples/ConfirmedAppointment'
+                Cancelled:
+                  $ref: '#/components/examples/CancelledAppointment'
+        '400':
+          $ref: '#/components/responses/InvalidAppointmentRequest'
+        '404':
+          $ref: '#/components/responses/AppointmentNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /appointments/{id}/cancel:
+    post:
+      tags: [Appointments]
+      summary: Cancel an appointment owned by the customer.
+      description: |
+        Sets `status` to `CANCELLED` and frees the bay, technician, and vehicle at
+        once. Cancelling twice returns the same record. No request body is read.
+        An appointment that does not exist and one that belongs to another
+        customer both return `404`. Cancel does not change the idempotency key.
+      operationId: cancelAppointment
+      parameters:
+        - $ref: '#/components/parameters/AppointmentId'
+        - $ref: '#/components/parameters/CustomerId'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: The cancelled appointment.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Appointment'
+              examples:
+                Cancelled:
+                  $ref: '#/components/examples/CancelledAppointment'
+        '400':
+          $ref: '#/components/responses/InvalidAppointmentRequest'
+        '404':
+          $ref: '#/components/responses/AppointmentNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+components:
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Client-chosen key for this booking, at most 255 characters. Absent or blank
+        is `400 MISSING_IDEMPOTENCY_KEY`; longer than 255 is `400 INVALID_INPUT`.
+        Reuse the same key when retrying the same booking. Use a new key for a new
+        booking, including booking again after a cancel.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+      example: curl-example-book-1
+    CustomerId:
+      name: X-Customer-Id
+      in: header
+      required: true
+      description: The customer that owns the appointment. Absent or not a UUID is `400 INVALID_INPUT`.
+      schema:
+        type: string
+        format: uuid
+      example: 60000000-0000-4000-8000-000000000001
+    AppointmentId:
+      name: id
+      in: path
+      required: true
+      description: The appointment id. Not a UUID is `400 INVALID_INPUT`.
+      schema:
+        type: string
+        format: uuid
+      example: 9b2f6c1e-3d4a-4f5b-8c6d-7e8f9a0b1c2d
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: |
+        Optional correlation id, echoed in the response and written to the logs.
+        A blank value or one longer than 200 characters is replaced with a new UUID.
+      schema:
+        type: string
+        maxLength: 200
+      example: 3f1c2b9a-6a0e-4c55-9a51-2d8f4c7e1b10
+
+  headers:
+    X-Request-Id:
+      description: The correlation id for this request (the one sent, or a generated UUID).
+      schema:
+        type: string
+
+  schemas:
+    BookingRequest:
+      type: object
+      additionalProperties: false
+      required: [customerId, vehicleId, dealershipId, serviceTypeId, startAt]
+      description: Unknown fields are rejected with `400 INVALID_INPUT`.
+      properties:
+        customerId:
+          type: string
+          format: uuid
+        vehicleId:
+          type: string
+          format: uuid
+          description: Must belong to the customer, otherwise `400 VEHICLE_NOT_OWNED`.
+        dealershipId:
+          type: string
+          format: uuid
+        serviceTypeId:
+          type: string
+          format: uuid
+        startAt:
+          type: string
+          format: date-time
+          pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$'
+          description: |
+            UTC timestamp ending in `Z`, with optional fractional seconds. Offsets
+            such as `+07:00` and impossible values such as `24:00` are `400 INVALID_INPUT`.
+          example: '2026-11-28T09:00:00.000Z'
+
+    Appointment:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - customerId
+        - vehicleId
+        - dealershipId
+        - serviceTypeId
+        - bayId
+        - technicianId
+        - startAt
+        - endAt
+        - status
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        vehicleId:
+          type: string
+          format: uuid
+        dealershipId:
+          type: string
+          format: uuid
+        serviceTypeId:
+          type: string
+          format: uuid
+        bayId:
+          type: string
+          format: uuid
+          description: The bay assigned by the server.
+        technicianId:
+          type: string
+          format: uuid
+          description: The qualified technician assigned by the server.
+        startAt:
+          type: string
+          format: date-time
+          description: UTC, millisecond precision.
+        endAt:
+          type: string
+          format: date-time
+          description: '`startAt` plus the service duration. UTC, millisecond precision.'
+        status:
+          $ref: '#/components/schemas/AppointmentStatus'
+        createdAt:
+          type: string
+          format: date-time
+          description: UTC, millisecond precision.
+
+    AppointmentStatus:
+      type: string
+      enum: [CONFIRMED, CANCELLED]
+
+    HealthStatus:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code:
+              $ref: '#/components/schemas/ErrorCode'
+            message:
+              type: string
+              description: Human-readable. Never contains SQL or a stack trace.
+
+    ErrorCode:
+      type: string
+      description: |
+        Stable reason code.
+        - `MISSING_IDEMPOTENCY_KEY` (400): the Idempotency-Key header is absent or blank.
+        - `INVALID_INPUT` (400): a field or header is missing, malformed, or unexpected, or the body is not valid JSON.
+        - `OUTSIDE_HOURS` (400): the whole service does not fit inside opening hours.
+        - `VEHICLE_NOT_OWNED` (400): the vehicle does not belong to the customer.
+        - `NOT_FOUND` (404): unknown reference id, unknown or foreign appointment, or unknown route.
+        - `NO_CAPACITY` (409): no free bay and qualified technician for the whole service.
+        - `VEHICLE_OVERLAP` (409): the vehicle already has an overlapping confirmed appointment.
+        - `IDEMPOTENCY_KEY_REUSED` (422): the same key was sent with a different body.
+        - `INTERNAL_ERROR` (500): unexpected error. Nothing is saved. Do not retry.
+        - `UNAVAILABLE` (503): the database cannot be reached or timed out. Retry (with the same key).
+      enum:
+        - MISSING_IDEMPOTENCY_KEY
+        - INVALID_INPUT
+        - OUTSIDE_HOURS
+        - VEHICLE_NOT_OWNED
+        - NOT_FOUND
+        - NO_CAPACITY
+        - VEHICLE_OVERLAP
+        - IDEMPOTENCY_KEY_REUSED
+        - INTERNAL_ERROR
+        - UNAVAILABLE
+
+  responses:
+    StatusOk:
+      description: OK.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/HealthStatus'
+          example:
+            status: ok
+    InvalidAppointmentRequest:
+      description: The id is not a UUID, or X-Customer-Id is absent or not a UUID.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: INVALID_INPUT
+              message: 'Invalid or unexpected fields: X-Customer-Id'
+    AppointmentNotFound:
+      description: The appointment does not exist or belongs to another customer.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: NOT_FOUND
+              message: Appointment not found
+    InternalError:
+      description: Unexpected error. Nothing is saved. Do not retry.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: INTERNAL_ERROR
+              message: Internal error
+    Unavailable:
+      description: The database cannot be reached, a connection was not obtained in time, or a statement timed out.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: UNAVAILABLE
+              message: Database is unavailable
+
+  examples:
+    ConfirmedAppointment:
+      value:
+        id: 9b2f6c1e-3d4a-4f5b-8c6d-7e8f9a0b1c2d
+        customerId: 60000000-0000-4000-8000-000000000001
+        vehicleId: 70000000-0000-4000-8000-000000000001
+        dealershipId: 10000000-0000-4000-8000-000000000001
+        serviceTypeId: 50000000-0000-4000-8000-000000000001
+        bayId: 20000000-0000-4000-8000-000000000001
+        technicianId: 30000000-0000-4000-8000-000000000001
+        startAt: '2026-11-28T09:00:00.000Z'
+        endAt: '2026-11-28T10:30:00.000Z'
+        status: CONFIRMED
+        createdAt: '2026-11-26T06:00:00.000Z'
+    CancelledAppointment:
+      value:
+        id: 9b2f6c1e-3d4a-4f5b-8c6d-7e8f9a0b1c2d
+        customerId: 60000000-0000-4000-8000-000000000001
+        vehicleId: 70000000-0000-4000-8000-000000000001
+        dealershipId: 10000000-0000-4000-8000-000000000001
+        serviceTypeId: 50000000-0000-4000-8000-000000000001
+        bayId: 20000000-0000-4000-8000-000000000001
+        technicianId: 30000000-0000-4000-8000-000000000001
+        startAt: '2026-11-28T09:00:00.000Z'
+        endAt: '2026-11-28T10:30:00.000Z'
+        status: CANCELLED
+        createdAt: '2026-11-26T06:00:00.000Z'
