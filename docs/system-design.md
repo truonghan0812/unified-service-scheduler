@@ -482,6 +482,7 @@ These options came from an outside design review. Each was judged against this p
 
 An AI assistant was used as a design partner. Decisions were made by me, and each AI suggestion was checked against the brief.
 
+- **Setting standards first.** Before asking for options, I gave the assistant the rules every suggestion had to meet: ACID for a booking, consistency over availability on the booking path, fail closed, and no booking that crosses dealerships. Suggestions that broke a rule were rejected.
 - **Reviewing the brief.** The AI read the challenge and listed gaps: missing acceptance criteria, unclear technician qualification, service duration, concurrency, and an appointment record missing time and status.
 - **Turning gaps into assumptions.** The gaps became a numbered list of assumptions. I confirmed or changed each one, for example customer-only access, independent technicians and bays, automatic assignment, no slot grid, and fixed UTC opening hours.
 - **Scoping for one week.** The AI proposed a scope and schedule. I moved the availability listing to a stretch goal and simplified opening hours to keep the core deliverable within the week.
@@ -489,9 +490,13 @@ An AI assistant was used as a design partner. Decisions were made by me, and eac
 - **Evaluating outside feedback.** A reviewer suggested a Redis hold, a Redis lock, a waiting queue, and read caching. The AI helped compare each with this problem and with the one-week limit. I kept the small in-memory reference cache and recorded the rest in section 10 with reasons.
 - **Independent design review.** A second AI session reviewed the brief against this document and raised findings. I adopted seven: replaying the stored reply on a retry, checking the customer on get and cancel, separating 400 from 409 with reason codes, a stricter idempotency contract, composite foreign keys, a retry that handles deadlocks and skips the bay or technician that was taken, and a consistent time and capacity model. I chose to keep any start time, treat a fixed grid as not built, and treat all seven days as service days.
 - **Naming non-functional decisions.** The AI helped name each decision clearly, such as idempotency, fail closed, and CAP consistency, and separate what is built from what is design only.
+- **Where the AI was wrong or overreached.** 
+  - It first proposed Redis lock, which solved problems this system does not have (section 10).
+  - It treated deadlocks like exclusion conflicts. A deadlock does not name the resource, so the retry skips nothing.
+  - Its first test fixture launched requests concurrently but did not coordinate them at the availability-check/insert step. The requests could run sequentially, so a passing result did not demonstrate a database-level race.
 
 Verification:
 
-- Every requirement was traced back to a line in the brief, or marked as an assumption.
-- Every AI-proposed feature was kept only if it was required or small enough to fit the week.
-- The constraint design will be proven by the race test rather than trusted from the design.
+- Every requirement was traced to a line in the brief or marked as an assumption.
+- Every AI-proposed feature was kept only if it was required or small enough to fit the week of deadline.
+- The constraint design was proven by the race test, not trusted from the design: [N] concurrent bookings at the last free pair produced exactly one 201.

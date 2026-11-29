@@ -216,20 +216,37 @@ These were found during review and left open on purpose. None of them can cause 
 
 ## AI collaboration
 
-An AI assistant in Cursor was used to turn the system design into an implementation plan and to review that plan and the finished code. I decided what was built. How GenAI was used in the design phase is in [docs/system-design.md](docs/system-design.md), section 11.
+I used Cursor for both system design and implementation, assigning different agents with separate skill sets to each task. I also used a separate AI assistant for review. The AIs proposed; I made the decisions, and every accepted, changed, or rejected suggestion is recorded in [docs/system-design.md](docs/system-design.md), sections 10 and 11.
 
-### Guidance
+### Guidance strategy
 
-The design document was the spec. The assistant drafted the implementation plan from it before any code was written. The scope stayed on the booking API, PostgreSQL exclusion constraints, and tests. Availability search, sign-in, metrics, and tracing were left out, as the design marks them.
+- **Standards before suggestions.** I gave the assistant the rules to design within: ACID (one transaction per booking), consistency over availability, fail closed, and no booking that crosses dealerships. Every suggestion was judged against them.
+- **Spec first, then plan, then code.** The design document was the spec. The assistant drafted an implementation plan from it, and nothing was coded until the plan was reviewed.
+- **Smallest scope that proves the hard problem.** Booking, exclusion constraints, and tests were built. The availability list and per-dealership time zones were cut to fit the week.
+- **Independent reviewers.** A second AI session reviewed the brief against my design and raised findings. I adopted seven. Outside suggestions (Redis lock, hold, queue) were each rejected or deferred with a reason.
 
 ### Verification
 
-Booking rules are covered by unit tests that do not need a database, and by integration tests against real PostgreSQL. The race test books two vehicles at dealership B at the same time: one request is confirmed and the other is `409 NO_CAPACITY`. `npm test` runs both suites. `npm run typecheck` checks the application and the tests.
+- **Prove, don't trust.** The guarantee lives in PostgreSQL, so the tests run on real PostgreSQL. The race test fires two bookings at the last free pair and expects exactly one `201`.
+- Every requirement traces to a line in the brief or a stated assumption.
+- The plan was reviewed before coding. The finished code was reviewed against the brief and the design. `npm test` runs the unit and integration suites, and `npm run typecheck` checks the application and the tests.
 
-### Refinement
+### Refinement: where the AI was wrong, and what I did
 
-Reviews of the plan, before coding, corrected the race fixture, the single booking transaction, UTC opening hours, the technician qualification seed, and the database error mapping. A review of the finished code compared it with the brief and the design. The limitations above were kept because they do not double-book an appointment.
+| Issue | How it was caught | Outcome |
+| --- | --- | --- |
+| Race fixture in the first plan did not create a real race | Plan review before coding | Fixture rewritten; the race test now targets the last free pair |
+| Opening hours checked against a local clock rejected a valid 09:00Z booking | Caught by a test: a 09:00Z booking failed on a UTC+7 clock | Hours checked in UTC |
+| A deadlock (40P01) does not name the resource, so "skip the taken bay" cannot apply | Design review | Retry starts a fresh search; vehicle overlap returns 409 immediately |
+| Stored reply as `jsonb` reordered fields, so a replay was not byte-identical | Caught by a test: the replayed body differed from the original reply | Stored as `json`; replay returns the original body |
 
 ### Code quality
 
-Zod checks the request at the edge. SQL stays in the repositories. The booking service has no HTTP types. One error handler maps failures to the shared error body. Overlap is enforced by the PostgreSQL exclusion constraints, and the integration tests run those constraints on a real database.
+Zod checks the request at the edge. SQL stays in the repositories. The booking service has no HTTP types. One error handler maps failures to the shared error body. Overlap is enforced by the PostgreSQL exclusion constraints, and the integration tests run those constraints on a real database. Three known limitations were left open on purpose after review. None can double-book, and each is listed above.
+
+### Summary
+
+- AI drafts, and people own the decisions. Every decision is written down.
+- Give the AI explicit standards and non-goals before asking for output.
+- Accept AI output only when it traces to a requirement or a test proves it.
+- Use an independent second review for the design, and a separate pass for the code.
